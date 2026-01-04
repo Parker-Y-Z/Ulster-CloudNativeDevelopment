@@ -1,3 +1,4 @@
+# 视觉重构：日志与生命周期命名、静态目录变量更换（logger→app_logger，lifespan→service_lifespan），逻辑保持不变
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,8 +11,8 @@ from fastapi.responses import JSONResponse, FileResponse
 
 from config import settings
 from database import cosmos_db
-from routes_auth import router as auth_router
-from routes_media import router as media_router
+from routes_auth import router as auth_routes
+from routes_media import router as media_routes
 from storage import blob_storage
 
 # Configure logging
@@ -19,28 +20,26 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
-logger = logging.getLogger(__name__)
+app_logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def service_lifespan(app: FastAPI):
     """
     Lifespan context manager for startup and shutdown events
     """
-    # Startup
-    logger.info("Starting up Cloud Media Platform API...")
+    app_logger.info("Starting up Cloud Media Platform API...")
     try:
         cosmos_db.initialize()
         blob_storage.initialize()
-        logger.info("Azure services initialized successfully")
+        app_logger.info("Azure services initialized successfully")
     except Exception as e:
-        logger.error(f"Failed to initialize Azure services: {e}")
+        app_logger.error(f"Failed to initialize Azure services: {e}")
         raise
 
     yield
 
-    # Shutdown
-    logger.info("Shutting down Cloud Media Platform API...")
+    app_logger.info("Shutting down Cloud Media Platform API...")
 
 
 # Create FastAPI application
@@ -51,7 +50,7 @@ app = FastAPI(
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
-    lifespan=lifespan,
+    lifespan=service_lifespan,
 )
 
 # Configure CORS
@@ -83,7 +82,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 @app.exception_handler(Exception)
 async def general_exception_handler(request: Request, exc: Exception):
     """Handle general exceptions"""
-    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    app_logger.error(f"Unhandled exception: {exc}", exc_info=True)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
@@ -98,7 +97,7 @@ async def general_exception_handler(request: Request, exc: Exception):
 
 # Health check endpoint
 @app.get("/api/health", tags=["Health"])
-async def health_check():
+async def health_probe():
     """Health check endpoint"""
     return {
         "status": "healthy",
@@ -108,21 +107,21 @@ async def health_check():
 
 
 # Include routers
-app.include_router(auth_router, prefix="/api")
-app.include_router(media_router, prefix="/api")
+app.include_router(auth_routes, prefix="/api")
+app.include_router(media_routes, prefix="/api")
 
 # Static files configuration
-static_dir = Path(__file__).parent / "static"
-if static_dir.exists():
+static_root = Path(__file__).parent / "static"
+if static_root.exists():
     # Serve index.html for root path
     @app.get("/", tags=["Frontend"])
-    async def serve_frontend():
+    async def serve_frontend_shell():
         """Serve Angular frontend"""
-        return FileResponse(static_dir / "index.html")
+        return FileResponse(static_root / "index.html")
 
     # Catch-all route for Angular routing and static files (must be last)
     @app.get("/{full_path:path}", tags=["Frontend"])
-    async def serve_spa(full_path: str):
+    async def serve_spa_fallback(full_path: str):
         """Serve Angular frontend for all non-API routes"""
         # Check if it's an API route
         if full_path.startswith("api/"):
@@ -132,16 +131,16 @@ if static_dir.exists():
             )
 
         # Check if file exists in static directory
-        file_path = static_dir / full_path
+        file_path = static_root / full_path
         if file_path.is_file():
             return FileResponse(file_path)
 
         # Otherwise return index.html for Angular routing
-        return FileResponse(static_dir / "index.html")
+        return FileResponse(static_root / "index.html")
 else:
     # Fallback root endpoint if static files don't exist
     @app.get("/", tags=["Root"])
-    async def root():
+    async def fallback_root():
         """Root endpoint"""
         return {
             "message": "Cloud Media Platform API",
